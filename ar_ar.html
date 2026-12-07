@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AR宝探しゲーム｜なぎさ・りお・みなと</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js (3D AR Arrow & Treasure Chest) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- QRCode.js (QR Code Generator) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- Google Fonts: M PLUS Rounded 1c for friendly Japanese UI -->
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800;900&display=swap" rel="stylesheet" />
+
+  <style>
+    * {
+      font-family: 'M PLUS Rounded 1c', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    body {
+      background-color: #091326;
+      color: #f8fafc;
+      overflow-x: hidden;
+    }
+
+    /* 3D Button tactile press effect */
+    .btn-3d {
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+    }
+    .btn-3d:active {
+      transform: translateY(4px);
+    }
+
+    /* Simulated night park AR background when webcam isn't available in preview */
+    .sim-ar-bg {
+      background:
+        radial-gradient(circle at 50% 35%, rgba(30, 58, 138, 0.45) 0%, rgba(9, 19, 38, 0.95) 75%),
+        linear-gradient(180deg, #0b1730 0%, #13284c 55%, #0a192f 100%);
+    }
+    .sim-ar-grid {
+      background-size: 44px 44px;
+      background-image:
+        linear-gradient(to right, rgba(250, 204, 21, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(250, 204, 21, 0.08) 1px, transparent 1px);
+      transform: perspective(480px) rotateX(62deg) scale(2.2);
+      transform-origin: center 75%;
+    }
+
+    /* Radar sweep animation */
+    @keyframes radarSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    .radar-sweep {
+      background: conic-gradient(from 0deg, rgba(250, 204, 21, 0.45) 0deg, rgba(250, 204, 21, 0) 75deg);
+      animation: radarSpin 2.4s linear infinite;
+    }
+
+    /* Gentle floating badge */
+    @keyframes floatSlow {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    .animate-float {
+      animation: floatSlow 2.6s ease-in-out infinite;
+    }
+
+    /* Confetti celebration burst */
+    @keyframes popIn {
+      0% { transform: scale(0.75); opacity: 0; }
+      75% { transform: scale(1.04); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .animate-pop {
+      animation: popIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 hidden bg-amber-400 text-slate-950 font-extrabold px-5 py-2.5 rounded-full shadow-xl border-2 border-amber-200 text-sm whitespace-nowrap">
+    コピーしました！
+  </div>
+
+  <!-- =====================================================================
+       VIEW 0: PERMANENT LOCK SCREEN (二度と起動しないロック画面)
+       ===================================================================== -->
+  <section id="view-locked" class="hidden fixed inset-0 z-50 bg-slate-950 flex flex-col items-center justify-between p-6 text-center">
+    <div class="w-full pt-4">
+      <span class="inline-block bg-red-950/80 border border-red-700/60 text-red-300 text-xs font-bold px-3 py-1 rounded-full">
+        アクセス制限中
+      </span>
+    </div>
+
+    <div class="max-w-sm w-full flex flex-col items-center">
+      <!-- Secret 10-tap target for Parents -->
+      <div id="secret-unlock-trigger" class="cursor-pointer p-4 rounded-3xl active:scale-95 transition">
+        <div class="text-7xl mb-3 select-none">🔒</div>
+        <h1 class="text-3xl font-black text-red-500 tracking-wider">ゲームしゅうりょう</h1>
+      </div>
+
+      <div class="mt-4 bg-slate-900/90 border-2 border-red-800/70 rounded-3xl p-6 shadow-2xl">
+        <p class="text-lg font-extrabold text-white leading-relaxed">
+          やくそくを まもらなかったので、<br />
+          このゲームは <span class="text-red-400 underline decoration-2">二度と</span><br />
+          あそべなくなりました。
+        </p>
+        <p class="mt-4 text-xs text-slate-400 leading-relaxed">
+          ※ブラウザを閉じても、やり直しても<br />ロックは解除されません。
+        </p>
+      </div>
+    </div>
+
+    <!-- Hidden Parent Unlock Button (Revealed after 10 rapid taps) -->
+    <div class="w-full max-w-sm pb-4 min-h-[72px] flex items-center justify-center">
+      <button id="btn-parent-unlock" onclick="unlockGameByParent()" class="hidden w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 font-black text-sm shadow-lg border-2 border-amber-200 animate-pop">
+        🔑 【保護者用】ロックを解除する
+      </button>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       VIEW 1: PARENT SETUP SCREEN (保護者用：宝の場所登録＆URL発行)
+       ===================================================================== -->
+  <section id="view-parent" class="hidden flex-1 flex flex-col max-w-lg mx-auto w-full p-4 pb-10">
+    <!-- Header -->
+    <header class="text-center py-4">
+      <div class="inline-flex items-center gap-2 bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-extrabold px-3.5 py-1 rounded-full mb-2">
+        <span>👑 保護者用管理画面</span>
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-black text-white tracking-tight">
+        🗺️ AR宝探し <span class="text-amber-400">地点登録</span>
+      </h1>
+      <p class="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+        宝を隠した場所でそれぞれの「今の場所を登録」を押し、<br />発行されたURLやQRコードを3人に渡してください。
+      </p>
+    </header>
+
+    <!-- Children Setup Cards Container -->
+    <div id="parent-cards" class="space-y-4 mt-2">
+      <!-- Rendered dynamically via JS for なぎさちゃん, りおちゃん, みなとくん -->
+    </div>
+
+    <!-- Help & Reset Footer -->
+    <div class="mt-6 bg-slate-900/80 border border-slate-700/70 rounded-2xl p-4 text-xs text-slate-300 space-y-2">
+      <div class="font-extrabold text-amber-300 flex items-center gap-1.5">
+        <span>💡 テスト＆運用メモ</span>
+      </div>
+      <ul class="list-disc list-inside space-y-1 text-slate-300/90 leading-relaxed">
+        <li>PCや屋内プレビューでは<strong>「🧪 テスト座標」</strong>を押すとダミーのGPS地点をすぐ登録できます。</li>
+        <li>各カードの<strong>「▶️ この子の画面をテスト」</strong>から、約束画面〜ARカメラ画面までそのまま体験できます。</li>
+        <li>万が一お子様が「やくそくしない」を押してロックされた場合は、ロック画面の<strong>「🔒 ゲームしゅうりょう」を10回素早くタップ</strong>すると解除ボタンが出ます。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       VIEW 2: CHILD PROMISE SCREEN (子供用：ゲーム前の3つの約束)
+       ===================================================================== -->
+  <section id="view-promises" class="hidden fixed inset-0 z-30 bg-gradient-to-b from-[#0b1830] via-[#102347] to-[#081224] flex flex-col justify-between p-5 text-center overflow-y-auto">
+    <!-- Top Banner -->
+    <div class="pt-2">
+      <div class="inline-block bg-amber-400 text-slate-950 font-black text-sm px-4 py-1 rounded-full shadow">
+        ✨ <span id="promise-child-name">なぎさちゃん</span> へのちょうせんじょう ✨
+      </div>
+      <!-- Step Indicator -->
+      <div class="flex items-center justify-center gap-2 mt-4">
+        <span id="step-dot-1" class="w-8 h-2.5 rounded-full bg-amber-400 transition-all"></span>
+        <span id="step-dot-2" class="w-8 h-2.5 rounded-full bg-slate-700 transition-all"></span>
+        <span id="step-dot-3" class="w-8 h-2.5 rounded-full bg-slate-700 transition-all"></span>
+      </div>
+      <p class="text-xs font-bold text-amber-200/90 mt-2">
+        たからさがしを はじめるまえの やくそく（<span id="promise-step-num">1</span> / 3）
+      </p>
+    </div>
+
+    <!-- Promise Card -->
+    <div class="my-auto py-4 max-w-md mx-auto w-full">
+      <div id="promise-card" class="bg-slate-900/90 border-2 border-amber-400/70 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+        <div class="text-5xl sm:text-6xl mb-4 animate-float" id="promise-icon">🎁</div>
+        <div class="inline-block bg-amber-400/20 text-amber-300 font-black text-xs px-3 py-1 rounded-full mb-3" id="promise-badge">
+          やくそく ①
+        </div>
+        <h2 id="promise-text" class="text-2xl sm:text-3xl font-black text-white leading-snug">
+          見つけたプレゼントは<br />3人でわけること
+        </h2>
+        <p class="mt-4 text-xs text-rose-300/90 font-bold bg-rose-950/50 border border-rose-800/50 rounded-xl py-2 px-3">
+          ⚠️ ふざけて「やくそくしない」をおすと<br />二度とゲームが うごかなくなります！
+        </p>
+      </div>
+    </div>
+
+    <!-- Action Buttons -->
+    <div class="max-w-md mx-auto w-full space-y-3 pb-4">
+      <button onclick="acceptPromise()" class="btn-3d w-full py-4 px-6 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 font-black text-xl shadow-[0_5px_0_#065f46] border-2 border-emerald-200 flex items-center justify-center gap-2">
+        <span>⭕ やくそくする！</span>
+      </button>
+
+      <button onclick="refusePromise()" class="btn-3d w-full py-3 px-6 rounded-2xl bg-gradient-to-b from-rose-700 to-rose-900 text-rose-100 font-extrabold text-sm shadow-[0_4px_0_#4c0519] border border-rose-500/60">
+        ❌ やくそくしない
+      </button>
+
+      <button onclick="switchToParentMode()" class="block mx-auto pt-2 text-[11px] text-slate-400 underline">
+        保護者用画面にもどる（プレビュー用）
+      </button>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       VIEW 3: CHILD AR CAMERA + GPS TREASURE HUNT SCREEN
+       ===================================================================== -->
+  <section id="view-ar" class="hidden fixed inset-0 z-20 bg-black overflow-hidden">
+    <!-- 1. Live Camera Video Feed -->
+    <video id="camera-video" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover z-0"></video>
+
+    <!-- Fallback Simulated AR Environment (Shown if webcam unavailable/denied in preview) -->
+    <div id="camera-fallback" class="hidden absolute inset-0 sim-ar-bg z-0 overflow-hidden">
+      <div class="absolute inset-0 sim-ar-grid"></div>
+      <div class="absolute bottom-28 left-1/2 -translate-x-1/2 text-[11px] font-bold text-amber-200/70 bg-slate-950/60 px-3 py-1 rounded-full border border-amber-400/30 whitespace-nowrap">
+        📷 カメラプレビュー代替背景（スマホ実機では背面カメラ映像が映ります）
+      </div>
+    </div>
+
+    <!-- 2. Transparent Three.js 3D AR Overlay Canvas -->
+    <canvas id="ar-canvas" class="absolute inset-0 w-full h-full z-10 pointer-events-auto"></canvas>
+
+    <!-- 3. Sensor Permission Start Overlay (Required for iOS Safari Camera + Compass + Audio) -->
+    <div id="ar-start-overlay" class="absolute inset-0 z-30 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+      <div class="max-w-sm w-full bg-slate-900 border-2 border-amber-400 rounded-3xl p-6 shadow-2xl">
+        <div class="text-5xl mb-3">🧭📷</div>
+        <h2 class="text-2xl font-black text-white">
+          <span id="overlay-child-name" class="text-amber-400">なぎさちゃん</span><br />じゅんびOK！
+        </h2>
+        <p class="text-sm text-slate-300 mt-3 leading-relaxed">
+          3つの やくそくを まもってくれて ありがとう！<br />
+          カメラと GPSレーダーを つかって<br />
+          かくされた <strong>たからばこ</strong> を さがそう！
+        </p>
+        <button onclick="startARSession()" class="btn-3d mt-6 w-full py-4 px-5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 font-black text-lg shadow-[0_5px_0_#92400e] border-2 border-amber-100">
+          🚀 たからさがしスタート！
+        </button>
+      </div>
+    </div>
+
+    <!-- 4. Top HUD: Distance, Direction & Mini Radar -->
+    <div class="absolute top-0 left-0 right-0 z-20 p-3 sm:p-4 pointer-events-none">
+      <div class="max-w-lg mx-auto bg-slate-950/80 backdrop-blur-md border-2 border-amber-400/70 rounded-3xl p-3.5 shadow-2xl flex items-center justify-between gap-3 pointer-events-auto">
+        <!-- Left Info -->
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="bg-amber-400 text-slate-950 text-xs font-black px-2.5 py-0.5 rounded-full truncate" id="hud-child-name">
+              なぎさちゃん
+            </span>
+            <span id="hud-gps-status" class="text-[11px] font-bold text-emerald-400">
+              ● GPS受信中
+            </span>
+          </div>
+
+          <div class="mt-1 flex items-baseline gap-2">
+            <span class="text-xs font-bold text-slate-300">たからまで</span>
+            <span id="hud-distance" class="text-3xl sm:text-4xl font-black text-amber-400 tracking-tight">25</span>
+            <span class="text-base font-extrabold text-amber-200">m</span>
+          </div>
+
+          <div id="hud-direction-hint" class="mt-0.5 text-xs sm:text-sm font-extrabold text-white flex items-center gap-1.5">
+            <span>⬆️ まっすぐ すすもう！</span>
+          </div>
+
+          <!-- 5-LED Proximity Meter -->
+          <div class="flex items-center gap-1.5 mt-2" id="led-bar">
+            <span class="h-2 flex-1 rounded-full bg-emerald-400"></span>
+            <span class="h-2 flex-1 rounded-full bg-slate-700"></span>
+            <span class="h-2 flex-1 rounded-full bg-slate-700"></span>
+            <span class="h-2 flex-1 rounded-full bg-slate-700"></span>
+            <span class="h-2 flex-1 rounded-full bg-slate-700"></span>
+          </div>
+        </div>
+
+        <!-- Right Mini Radar & Sound Toggle -->
+        <div class="flex flex-col items-center gap-1.5 shrink-0">
+          <div class="relative w-16 h-16 rounded-full bg-slate-900 border-2 border-amber-400/80 overflow-hidden flex items-center justify-center shadow-inner">
+            <div class="absolute inset-0 radar-sweep rounded-full"></div>
+            <div class="w-10 h-10 rounded-full border border-amber-400/30"></div>
+            <div class="w-2 h-2 rounded-full bg-amber-300 z-10"></div>
+            <!-- Target blip on radar -->
+            <div id="radar-blip" class="absolute w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e] transition-all duration-150" style="top: 14px; left: 30px;"></div>
+          </div>
+          <button onclick="toggleMute()" id="btn-mute" class="text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-amber-200 px-2.5 py-0.5 rounded-full border border-slate-600">
+            🔊 音ON
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. Treasure Found Celebration Modal (Triggered at <= 5m or Chest Tap) -->
+    <div id="found-modal" class="hidden absolute inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-5 text-center">
+      <div class="max-w-sm w-full bg-gradient-to-b from-amber-950 to-slate-900 border-4 border-amber-400 rounded-3xl p-6 shadow-[0_0_50px_rgba(251,191,36,0.5)] animate-pop">
+        <div class="text-6xl mb-2 animate-bounce">👑🎁✨</div>
+        <div class="inline-block bg-amber-400 text-slate-950 font-black text-xs px-3 py-1 rounded-full mb-2">
+          ミッションクリア！
+        </div>
+        <h2 class="text-2xl sm:text-3xl font-black text-amber-300 leading-tight">
+          おめでとう！<br />たからを はっけん！
+        </h2>
+        <p class="mt-3 text-sm text-white font-bold leading-relaxed">
+          <span id="found-child-name" class="text-amber-300">なぎさちゃん</span>、すごい！<br />
+          まわりの よくかくされた ばしょを<br />
+          さがしてみよう！
+        </p>
+        <div class="mt-4 bg-slate-950/70 border border-amber-400/40 rounded-2xl p-3 text-xs text-amber-200 font-bold">
+          🤝 やくそく①：みつけたプレゼントは<br />3人で なかよく わけようね！
+        </div>
+        <button onclick="closeFoundModal()" class="btn-3d mt-5 w-full py-3.5 rounded-2xl bg-amber-400 text-slate-950 font-black text-base shadow-[0_4px_0_#92400e]">
+          もういちど カメラをみる
+        </button>
+      </div>
+    </div>
+
+    <!-- 6. Bottom Simulation & Navigation Bar (For easy testing in Preview without walking) -->
+    <div class="absolute bottom-0 left-0 right-0 z-20 p-3 pointer-events-none">
+      <div class="max-w-lg mx-auto bg-slate-950/85 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2.5 shadow-xl pointer-events-auto">
+        <div class="flex items-center justify-between text-[11px] text-amber-300 font-extrabold px-1 mb-1.5">
+          <span>🧪 プレビュー用シミュレーション操作</span>
+          <button onclick="switchToParentMode()" class="text-slate-300 underline hover:text-white">
+            保護者画面へ戻る
+          </button>
+        </div>
+        <div class="grid grid-cols-4 gap-1.5 text-xs font-extrabold">
+          <button onclick="simulateStep(-6)" class="py-2 px-1 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white active:scale-95 transition">
+            👣 近づく(-6m)
+          </button>
+          <button onclick="simulateStep(+8)" class="py-2 px-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95 transition">
+            ↩️ 離れる(+8m)
+          </button>
+          <button onclick="simulateRotate()" class="py-2 px-1 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 text-white active:scale-95 transition">
+            🧭 向き回転
+          </button>
+          <button onclick="simulateInstantFind()" class="py-2 px-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 active:scale-95 transition">
+            🎁 発見テスト
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       JAVASCRIPT: STATE, AUDIO ENGINE, GPS/COMPASS, THREE.JS AR & LOCK LOGIC
+       ===================================================================== -->
+  <script>
+    // -----------------------------------------------------------------------
+    // 1. CONSTANTS & STATE
+    // -----------------------------------------------------------------------
+    const LOCK_STORAGE_KEY = 'ar_treasure_hunt_permanent_lock_v1';
+    const SETUP_STORAGE_KEY = 'ar_treasure_hunt_locations_v1';
+
+    const CHILDREN = [
+      { id: 'nagisa', name: 'なぎさちゃん', color: 'from-pink-500 to-rose-500', badge: 'bg-pink-500/20 text-pink-300 border-pink-400/40', icon: '🎀' },
+      { id: 'rio',    name: 'りおちゃん',   color: 'from-amber-400 to-orange-500', badge: 'bg-amber-500/20 text-amber-300 border-amber-400/40', icon: '🌟' },
+      { id: 'minato', name: 'みなとくん',   color: 'from-sky-400 to-blue-600', badge: 'bg-sky-500/20 text-sky-300 border-sky-400/40', icon: '🚀' }
+    ];
+
+    const PROMISES = [
+      {
+        num: '①',
+        icon: '🍰',
+        text: '見つけたプレゼントは<br />3人でわけること'
+      },
+      {
+        num: '②',
+        icon: '🤝',
+        text: 'ほかの人のゲームを<br />じゃましないこと'
+      },
+      {
+        num: '③',
+        icon: '🌈',
+        text: 'これからも<br />仲良く遊ぶこと'
+      }
+    ];
+
+    let savedLocations = JSON.parse(localStorage.getItem(SETUP_STORAGE_KEY) || '{}');
+    let currentChildName = 'なぎさちゃん';
+    let targetCoords = { lat: 34.9565, lng: 137.1588 }; // Default fallback coords
+    let currentPromiseIndex = 0;
+
+    // Secret 10-tap unlock state
+    let secretTapCount = 0;
+    let secretTapTimer = null;
+
+    // AR & Navigation State
+    let arActive = false;
+    let isMuted = false;
+    let isSimulatedDistance = false;
+    let currentDistance = 24; // meters
+    let targetBearing = 15;   // degrees (0 = straight ahead)
+    let deviceHeading = 0;    // compass heading
+    let hasCelebrated = false;
+    let radarBeepTimer = null;
+    let geoWatchId = null;
+
+    // -----------------------------------------------------------------------
+    // 2. WEB AUDIO API SOUND SYNTHESIZER (No external MP3 files needed)
+    // -----------------------------------------------------------------------
+    let audioCtx = null;
+
+    function initAudio() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) {
+          audioCtx = new AudioContext();
+        }
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    }
+
+    // Pleasant chime when agreeing to a promise
+    function playPromiseChime(stepIdx) {
+      if (isMuted) return;
+      initAudio();
+      if (!audioCtx) return;
+
+      const freqs = [523.25, 659.25, 783.99]; // C5, E5, G5
+      const baseFreq = freqs[stepIdx] || 523.25;
+      const now = audioCtx.currentTime;
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.25, now + 0.18);
+
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    }
+
+    // High-pitched sonar/radar beep that gets faster & higher as distance shrinks
+    function playRadarBeep(distance) {
+      if (isMuted || !arActive) return;
+      initAudio();
+      if (!audioCtx) return;
+
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+
+      // Closer = higher pitch (2200Hz far -> 3600Hz very close)
+      const clampedDist = Math.max(1, Math.min(50, distance));
+      const pitch = 2200 + ((50 - clampedDist) / 50) * 1400;
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(pitch, now);
+
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    }
+
+    // Celebratory Fanfare ("テレレレッテッテー♪") when finding the treasure
+    function playFanfare() {
+      if (isMuted) return;
+      initAudio();
+      if (!audioCtx) return;
+
+      const notes = [
+        { freq: 523.25, start: 0.00, dur: 0.13 }, // C5
+        { freq: 523.25, start: 0.14, dur: 0.13 }, // C5
+        { freq: 523.25, start: 0.28, dur: 0.13 }, // C5
+        { freq: 523.25, start: 0.42, dur: 0.32 }, // C5
+        { freq: 415.30, start: 0.76, dur: 0.30 }, // G#4
+        { freq: 466.16, start: 1.08, dur: 0.30 }, // A#4
+        { freq: 523.25, start: 1.40, dur: 0.22 }, // C5
+        { freq: 466.16, start: 1.65, dur: 0.14 }, // A#4
+        { freq: 523.25, start: 1.82, dur: 0.75 }  // C5!
+      ];
+
+      const now = audioCtx.currentTime;
+      notes.forEach(n => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(n.freq, now + n.start);
+
+        gain.gain.setValueAtTime(0.28, now + n.start);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now + n.start);
+        osc.stop(now + n.start + n.dur + 0.02);
+      });
+    }
+
+    function toggleMute() {
+      isMuted = !isMuted;
+      const btn = document.getElementById('btn-mute');
+      btn.textContent = isMuted ? '🔇 消音中' : '🔊 音ON';
+      if (!isMuted) initAudio();
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. INITIALIZATION & ROUTING
+    // -----------------------------------------------------------------------
+    window.addEventListener('DOMContentLoaded', () => {
+      setupSecretUnlockListener();
+
+      // Check permanent lock first!
+      if (localStorage.getItem(LOCK_STORAGE_KEY) === 'true') {
+        showView('view-locked');
+        return;
+      }
+
+      // Parse URL parameters (?name=...&lat=...&lng=...)
+      const params = new URLSearchParams(window.location.search);
+      const nameParam = params.get('name');
+      const latParam = parseFloat(params.get('lat'));
+      const lngParam = parseFloat(params.get('lng'));
+
+      if (nameParam && !isNaN(latParam) && !isNaN(lngParam)) {
+        launchChildFlow(nameParam, latParam, lngParam);
+      } else {
+        switchToParentMode();
+      }
+    });
+
+    function showView(viewId) {
+      ['view-locked', 'view-parent', 'view-promises', 'view-ar'].forEach(id => {
+        document.getElementById(id).classList.add('hidden');
+      });
+      document.getElementById(viewId).classList.remove('hidden');
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('hidden');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => {
+        toast.classList.add('hidden');
+      }, 2400);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. PARENT SETUP SCREEN LOGIC
+    // -----------------------------------------------------------------------
+    function switchToParentMode() {
+      stopARSession();
+      renderParentCards();
+      showView('view-parent');
+    }
+
+    function buildChildUrl(name, lat, lng) {
+      const baseUrl = window.location.origin + window.location.pathname;
+      const url = new URL(baseUrl);
+      url.searchParams.set('name', name);
+      url.searchParams.set('lat', lat.toFixed(6));
+      url.searchParams.set('lng', lng.toFixed(6));
+      return url.toString();
+    }
+
+    function renderParentCards() {
+      const container = document.getElementById('parent-cards');
+      container.innerHTML = '';
+
+      CHILDREN.forEach((child, index) => {
+        const data = savedLocations[child.id];
+        const isRegistered = Boolean(data && typeof data.lat === 'number');
+        const shareUrl = isRegistered ? buildChildUrl(child.name, data.lat, data.lng) : '';
+
+        const card = document.createElement('div');
+        card.className = 'bg-slate-900/90 border border-slate-700/80 rounded-3xl p-4 shadow-xl';
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <span class="w-10 h-10 rounded-2xl bg-gradient-to-br ${child.color} flex items-center justify-center text-xl shadow">
+                ${child.icon}
+              </span>
+              <div>
+                <h2 class="text-lg font-black text-white">${child.name}</h2>
+                <p class="text-[11px] text-slate-400">
+                  ${isRegistered ? `緯度: ${data.lat.toFixed(5)} / 経度: ${data.lng.toFixed(5)}` : 'まだ場所が登録されていません'}
+                </p>
+              </div>
+            </div>
+            <span class="text-xs font-extrabold px-2.5 py-1 rounded-full border ${isRegistered ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40' : 'bg-slate-800 text-slate-400 border-slate-600'}">
+              ${isRegistered ? '✅ 登録済み' : '未登録'}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 mt-3.5">
+            <button onclick="registerCurrentGPS('${child.id}')" class="btn-3d py-2.5 px-3 rounded-xl bg-gradient-to-r ${child.color} text-slate-950 font-black text-xs sm:text-sm shadow">
+              📍 今の場所を登録
+            </button>
+            <button onclick="registerDemoGPS('${child.id}', ${index})" class="btn-3d py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/30 font-extrabold text-xs">
+              🧪 テスト座標をセット
+            </button>
+          </div>
+
+          ${isRegistered ? `
+            <div class="mt-3.5 pt-3.5 border-t border-slate-800 space-y-2.5">
+              <div class="bg-slate-950/90 border border-slate-700 rounded-xl p-2 text-[11px] text-slate-300 break-all font-mono">
+                ${shareUrl}
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <button onclick="copyChildUrl('${child.id}')" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs border border-slate-600 flex items-center justify-center gap-1">
+                  📋 URLをコピー
+                </button>
+                <button onclick="toggleQrBox('${child.id}')" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-xs border border-amber-400/40 flex items-center justify-center gap-1">
+                  📱 QRコード表示
+                </button>
+              </div>
+
+              <div id="qr-box-${child.id}" class="hidden flex flex-col items-center justify-center bg-white p-3 rounded-2xl">
+                <div id="qr-code-${child.id}"></div>
+                <p class="text-[11px] font-extrabold text-slate-800 mt-1.5">${child.name} 専用QRコード</p>
+              </div>
+
+              <button onclick="previewChildFromParent('${child.id}')" class="btn-3d w-full py-2.5 px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 font-black text-xs">
+                ▶️ ${child.name}の画面をプレビューする
+              </button>
+            </div>
+          ` : ''}
+        `;
+
+        container.appendChild(card);
+
+        if (isRegistered) {
+          const qrTarget = document.getElementById(`qr-code-${child.id}`);
+          if (qrTarget && typeof QRCode !== 'undefined') {
+            new QRCode(qrTarget, {
+              text: shareUrl,
+              width: 148,
+              height: 148,
+              colorDark: '#091326',
+              colorLight: '#ffffff',
+              correctLevel: QRCode.CorrectLevel.M
+            });
+          }
+        }
+      });
+    }
+
+    function registerCurrentGPS(childId) {
+      if (!navigator.geolocation) {
+        showToast('GPSが使えないためテスト座標を登録します');
+        registerDemoGPS(childId, 0);
+        return;
+      }
+
+      showToast('📡 現在地を取得しています...');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          savedLocations[childId] = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude
+          };
+          localStorage.setItem(SETUP_STORAGE_KEY, JSON.stringify(savedLocations));
+          renderParentCards();
+          showToast('📍 現在地を登録しました！');
+        },
+        () => {
+          showToast('⚠️ GPS許可がないためテスト座標をセットしました');
+          registerDemoGPS(childId, Math.floor(Math.random() * 3));
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+
+    function registerDemoGPS(childId, offsetIdx) {
+      // Slightly offset coordinates for each of the 3 children
+      const baseLat = 34.956500 + (offsetIdx * 0.00025);
+      const baseLng = 137.158800 + (offsetIdx * 0.00025);
+      savedLocations[childId] = { lat: baseLat, lng: baseLng };
+      localStorage.setItem(SETUP_STORAGE_KEY, JSON.stringify(savedLocations));
+      renderParentCards();
+      showToast('🧪 テスト座標をセットしました！');
+    }
+
+    function copyChildUrl(childId) {
+      const child = CHILDREN.find(c => c.id === childId);
+      const data = savedLocations[childId];
+      if (!child || !data) return;
+
+      const url = buildChildUrl(child.name, data.lat, data.lng);
+      const tempInput = document.createElement('textarea');
+      tempInput.value = url;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempInput);
+
+      showToast(`📋 ${child.name}のURLをコピーしました！`);
+    }
+
+    function toggleQrBox(childId) {
+      const box = document.getElementById(`qr-box-${childId}`);
+      if (box) box.classList.toggle('hidden');
+    }
+
+    function previewChildFromParent(childId) {
+      const child = CHILDREN.find(c => c.id === childId);
+      const data = savedLocations[childId];
+      if (!child || !data) return;
+      launchChildFlow(child.name, data.lat, data.lng);
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. CHILD PROMISES & PERMANENT LOCK + 10-TAP SECRET UNLOCK
+    // -----------------------------------------------------------------------
+    function launchChildFlow(name, lat, lng) {
+      currentChildName = name;
+      targetCoords = { lat, lng };
+      currentPromiseIndex = 0;
+
+      if (localStorage.getItem(LOCK_STORAGE_KEY) === 'true') {
+        showView('view-locked');
+        return;
+      }
+
+      document.getElementById('promise-child-name').textContent = name;
+      document.getElementById('overlay-child-name').textContent = name;
+      document.getElementById('hud-child-name').textContent = name;
+      document.getElementById('found-child-name').textContent = name;
+
+      renderCurrentPromise();
+      showView('view-promises');
+    }
+
+    function renderCurrentPromise() {
+      const p = PROMISES[currentPromiseIndex];
+      document.getElementById('promise-step-num').textContent = currentPromiseIndex + 1;
+      document.getElementById('promise-icon').textContent = p.icon;
+      document.getElementById('promise-badge').textContent = `やくそく ${p.num}`;
+      document.getElementById('promise-text').innerHTML = p.text;
+
+      // Update step dots
+      [1, 2, 3].forEach(step => {
+        const dot = document.getElementById(`step-dot-${step}`);
+        if (step <= currentPromiseIndex + 1) {
+          dot.classList.remove('bg-slate-700');
+          dot.classList.add('bg-amber-400');
+        } else {
+          dot.classList.remove('bg-amber-400');
+          dot.classList.add('bg-slate-700');
+        }
+      });
+
+      // Pop animation on card
+      const card = document.getElementById('promise-card');
+      card.classList.remove('animate-pop');
+      void card.offsetWidth;
+      card.classList.add('animate-pop');
+    }
+
+    function acceptPromise() {
+      playPromiseChime(currentPromiseIndex);
+
+      if (currentPromiseIndex < PROMISES.length - 1) {
+        currentPromiseIndex++;
+        renderCurrentPromise();
+      } else {
+        // All 3 promises accepted! Proceed to AR start overlay
+        currentDistance = 24;
+        targetBearing = 12;
+        hasCelebrated = false;
+        isSimulatedDistance = false;
+        document.getElementById('ar-start-overlay').classList.remove('hidden');
+        document.getElementById('found-modal').classList.add('hidden');
+        showView('view-ar');
+        initThreeAR();
+        updateARHud();
+      }
+    }
+
+    function refusePromise() {
+      // Permanently lock the app in localStorage!
+      localStorage.setItem(LOCK_STORAGE_KEY, 'true');
+      secretTapCount = 0;
+      document.getElementById('btn-parent-unlock').classList.add('hidden');
+      showView('view-locked');
+    }
+
+    // Secret 10-tap rapid trigger on "🔒 ゲームしゅうりょう"
+    function setupSecretUnlockListener() {
+      const trigger = document.getElementById('secret-unlock-trigger');
+      trigger.addEventListener('click', () => {
+        secretTapCount++;
+        clearTimeout(secretTapTimer);
+
+        if (secretTapCount >= 10) {
+          document.getElementById('btn-parent-unlock').classList.remove('hidden');
+          showToast('🔑 保護者用解除ボタンが出現しました');
+          secretTapCount = 0;
+        } else {
+          // Reset counter if user pauses for more than 2.5 seconds
+          secretTapTimer = setTimeout(() => {
+            secretTapCount = 0;
+          }, 2500);
+        }
+      });
+    }
+
+    function unlockGameByParent() {
+      localStorage.removeItem(LOCK_STORAGE_KEY);
+      secretTapCount = 0;
+      document.getElementById('btn-parent-unlock').classList.add('hidden');
+      showToast('🔓 ロックを解除しました！');
+      currentPromiseIndex = 0;
+      renderCurrentPromise();
+      showView('view-promises');
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. AR CAMERA, GPS/COMPASS & THREE.JS 3D OVERLAY
+    // -----------------------------------------------------------------------
+    let scene, camera, renderer, arrowGroup, chestGroup, sparklesGroup;
+    let arAnimFrameId = null;
+
+    async function startARSession() {
+      initAudio();
+      document.getElementById('ar-start-overlay').classList.add('hidden');
+      arActive = true;
+
+      // 1. Request Rear Camera
+      const video = document.getElementById('camera-video');
+      const fallback = document.getElementById('camera-fallback');
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = stream;
+        fallback.classList.add('hidden');
+      } catch (err) {
+        // Graceful fallback background for desktop/iframe previews without webcam
+        fallback.classList.remove('hidden');
+      }
+
+      // 2. Request iOS 13+ DeviceOrientation Permission if available
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const response = await DeviceOrientationEvent.requestPermission();
+          if (response === 'granted') {
+            window.addEventListener('deviceorientation', handleOrientation, true);
+          }
+        } catch (e) {
+          // Ignore if denied in preview
+        }
+      } else {
+        window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+        window.addEventListener('deviceorientation', handleOrientation, true);
+      }
+
+      // 3. Start Real GPS Watching
+      if (navigator.geolocation) {
+        geoWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (isSimulatedDistance) return; // Don't overwrite if user clicked preview simulation buttons
+            const dist = calcDistanceMeters(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              targetCoords.lat,
+              targetCoords.lng
+            );
+            const bearing = calcBearingDegrees(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              targetCoords.lat,
+              targetCoords.lng
+            );
+            currentDistance = Math.round(dist);
+            targetBearing = bearing;
+            document.getElementById('hud-gps-status').textContent = `● GPS精度 ±${Math.round(pos.coords.accuracy)}m`;
+            updateARHud();
+          },
+          () => {
+            document.getElementById('hud-gps-status').textContent = '● プレビューモード';
+          },
+          { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
+        );
+      }
+
+      startRadarBeepLoop();
+      updateARHud();
+    }
+
+    function stopARSession() {
+      arActive = false;
+      clearTimeout(radarBeepTimer);
+      if (geoWatchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(geoWatchId);
+        geoWatchId = null;
+      }
+      const video = document.getElementById('camera-video');
+      if (video && video.srcObject) {
+        video.srcObject.getTracks().forEach(t => t.stop());
+        video.srcObject = null;
+      }
+      if (arAnimFrameId) {
+        cancelAnimationFrame(arAnimFrameId);
+        arAnimFrameId = null;
+      }
+    }
+
+    function handleOrientation(event) {
+      if (typeof event.webkitCompassHeading === 'number') {
+        deviceHeading = event.webkitCompassHeading;
+      } else if (typeof event.alpha === 'number') {
+        deviceHeading = (360 - event.alpha) % 360;
+      }
+      updateARHud();
+    }
+
+    // Dynamic Proximity Beep Scheduler
+    function startRadarBeepLoop() {
+      clearTimeout(radarBeepTimer);
+      const tick = () => {
+        if (!arActive) return;
+        playRadarBeep(currentDistance);
+
+        // Interval scales smoothly from 2000ms (far) down to 240ms (very close)
+        const clamped = Math.max(2, Math.min(45, currentDistance));
+        const nextDelay = Math.round(240 + ((clamped - 2) / 43) * 1760);
+        radarBeepTimer = setTimeout(tick, nextDelay);
+      };
+      tick();
+    }
+
+    function getRelativeAngle() {
+      // Relative angle (-180 to +180) from camera forward vector to target
+      let diff = (targetBearing - deviceHeading + 540) % 360 - 180;
+      return diff;
+    }
+
+    function updateARHud() {
+      const distEl = document.getElementById('hud-distance');
+      const hintEl = document.getElementById('hud-direction-hint');
+      const blipEl = document.getElementById('radar-blip');
+      const leds = document.getElementById('led-bar').children;
+
+      distEl.textContent = Math.max(0, Math.round(currentDistance));
+
+      // Update 5 LEDs based on proximity
+      let litCount = 1;
+      if (currentDistance <= 5) litCount = 5;
+      else if (currentDistance <= 12) litCount = 4;
+      else if (currentDistance <= 22) litCount = 3;
+      else if (currentDistance <= 35) litCount = 2;
+
+      for (let i = 0; i < leds.length; i++) {
+        leds[i].className = i < litCount
+          ? `h-2 flex-1 rounded-full transition-colors ${litCount >= 4 ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24]' : 'bg-emerald-400'}`
+          : 'h-2 flex-1 rounded-full bg-slate-700 transition-colors';
+      }
+
+      // Relative angle for direction hint & radar blip
+      const relAngle = getRelativeAngle();
+      const rad = (relAngle * Math.PI) / 180;
+      const radarRadius = Math.min(22, (currentDistance / 40) * 22);
+      const blipX = 30 + Math.sin(rad) * radarRadius;
+      const blipY = 30 - Math.cos(rad) * radarRadius;
+      blipEl.style.left = `${blipX}px`;
+      blipEl.style.top = `${blipY}px`;
+
+      // Check if treasure is within 5 meters!
+      if (currentDistance <= 5) {
+        hintEl.innerHTML = '<span class="text-amber-300">✨ たからばこが 目の前に あらわれた！タップしよう！</span>';
+        if (arrowGroup) arrowGroup.visible = false;
+        if (chestGroup) chestGroup.visible = true;
+
+        if (!hasCelebrated && arActive) {
+          hasCelebrated = true;
+          triggerTreasureCelebration();
+        }
+      } else {
+        if (arrowGroup) arrowGroup.visible = true;
+        if (chestGroup) chestGroup.visible = false;
+
+        if (Math.abs(relAngle) <= 22) {
+          hintEl.innerHTML = '<span class="text-emerald-300">⬆️ まっすぐ すすもう！</span>';
+        } else if (relAngle > 22) {
+          hintEl.innerHTML = '<span class="text-amber-300">➡️ みぎの ほうこうへ むこう！</span>';
+        } else {
+          hintEl.innerHTML = '<span class="text-sky-300">⬅️ ひだりの ほうこうへ むこう！</span>';
+        }
+      }
+    }
+
+    function triggerTreasureCelebration() {
+      playFanfare();
+      document.getElementById('found-modal').classList.remove('hidden');
+    }
+
+    function closeFoundModal() {
+      document.getElementById('found-modal').classList.add('hidden');
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. THREE.JS 3D AR SCENE (Glowing 3D Arrow & 3D Treasure Chest)
+    // -----------------------------------------------------------------------
+    function initThreeAR() {
+      const canvas = document.getElementById('ar-canvas');
+      if (renderer) {
+        onWindowResize();
+        if (!arAnimFrameId) animateAR();
+        return;
+      }
+
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+      camera.position.set(0, 0.8, 4.2);
+      camera.lookAt(0, 0, 0);
+
+      renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+      // Lighting
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
+      scene.add(ambientLight);
+
+      const dirLight = new THREE.DirectionalLight(0xfff3c4, 1.3);
+      dirLight.position.set(3, 6, 4);
+      scene.add(dirLight);
+
+      // --- A. 3D Directional Arrow Group ---
+      arrowGroup = new THREE.Group();
+      const arrowMat = new THREE.MeshStandardMaterial({
+        color: 0xff2e55,
+        emissive: 0x7f1d1d,
+        roughness: 0.25,
+        metalness: 0.3
+      });
+      const goldTrimMat = new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0x854d0e,
+        roughness: 0.2,
+        metalness: 0.8
+      });
+
+      // Arrow Cone Head (pointing -Z forward)
+      const coneGeo = new THREE.ConeGeometry(0.65, 1.15, 24);
+      coneGeo.rotateX(-Math.PI / 2);
+      const coneMesh = new THREE.Mesh(coneGeo, arrowMat);
+      coneMesh.position.z = -0.65;
+      arrowGroup.add(coneMesh);
+
+      // Arrow Shaft
+      const shaftGeo = new THREE.CylinderGeometry(0.28, 0.28, 1.0, 20);
+      shaftGeo.rotateX(Math.PI / 2);
+      const shaftMesh = new THREE.Mesh(shaftGeo, arrowMat);
+      shaftMesh.position.z = 0.35;
+      arrowGroup.add(shaftMesh);
+
+      // Glowing Gold Ring around Arrow
+      const ringGeo = new THREE.TorusGeometry(0.95, 0.06, 12, 36);
+      ringGeo.rotateX(Math.PI / 2);
+      const ringMesh = new THREE.Mesh(ringGeo, goldTrimMat);
+      arrowGroup.add(ringMesh);
+
+      scene.add(arrowGroup);
+
+      // --- B. 3D Treasure Chest Group (Shown when <= 5m) ---
+      chestGroup = new THREE.Group();
+      chestGroup.visible = false;
+
+      const woodMat = new THREE.MeshStandardMaterial({
+        color: 0x92400e,
+        roughness: 0.45,
+        metalness: 0.15
+      });
+
+      // Chest Base
+      const baseGeo = new THREE.BoxGeometry(1.5, 0.85, 1.05);
+      const baseMesh = new THREE.Mesh(baseGeo, woodMat);
+      baseMesh.position.y = -0.2;
+      chestGroup.add(baseMesh);
+
+      // Chest Rounded Lid
+      const lidGeo = new THREE.CylinderGeometry(0.525, 0.525, 1.5, 20, 1, false, 0, Math.PI);
+      lidGeo.rotateZ(Math.PI / 2);
+      const lidMesh = new THREE.Mesh(lidGeo, woodMat);
+      lidMesh.position.y = 0.22;
+      chestGroup.add(lidMesh);
+
+      // Gold Bands & Lock Clasp
+      const bandGeo = new THREE.BoxGeometry(1.56, 0.14, 1.12);
+      const bandMesh = new THREE.Mesh(bandGeo, goldTrimMat);
+      bandMesh.position.y = 0.2;
+      chestGroup.add(bandMesh);
+
+      const lockGeo = new THREE.BoxGeometry(0.28, 0.34, 0.14);
+      const lockMesh = new THREE.Mesh(lockGeo, goldTrimMat);
+      lockMesh.position.set(0, 0.15, 0.56);
+      chestGroup.add(lockMesh);
+
+      // Floating Crown/Gem Halo above Chest
+      const haloGeo = new THREE.TorusGeometry(1.15, 0.05, 12, 40);
+      haloGeo.rotateX(Math.PI / 2);
+      const haloMesh = new THREE.Mesh(haloGeo, goldTrimMat);
+      haloMesh.position.y = -0.65;
+      chestGroup.add(haloMesh);
+
+      // Floating Sparkles around Chest
+      sparklesGroup = new THREE.Group();
+      const sparkGeo = new THREE.OctahedronGeometry(0.11, 0);
+      for (let i = 0; i < 12; i++) {
+        const sMesh = new THREE.Mesh(sparkGeo, goldTrimMat);
+        const angle = (i / 12) * Math.PI * 2;
+        sMesh.position.set(Math.cos(angle) * 1.35, (i % 3 - 1) * 0.45, Math.sin(angle) * 1.35);
+        sparklesGroup.add(sMesh);
+      }
+      chestGroup.add(sparklesGroup);
+
+      scene.add(chestGroup);
+
+      // Tap canvas to celebrate if chest is visible!
+      canvas.addEventListener('click', () => {
+        if (chestGroup && chestGroup.visible) {
+          triggerTreasureCelebration();
+        }
+      });
+
+      window.addEventListener('resize', onWindowResize);
+      animateAR();
+    }
+
+    function onWindowResize() {
+      if (!camera || !renderer) return;
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function animateAR() {
+      arAnimFrameId = requestAnimationFrame(animateAR);
+      const t = performance.now() * 0.003;
+
+      if (arrowGroup && arrowGroup.visible) {
+        const relAngleRad = (-getRelativeAngle() * Math.PI) / 180;
+        arrowGroup.rotation.y += (relAngleRad - arrowGroup.rotation.y) * 0.15;
+        arrowGroup.position.y = Math.sin(t * 1.6) * 0.16;
+      }
+
+      if (chestGroup && chestGroup.visible) {
+        chestGroup.rotation.y = Math.sin(t * 0.7) * 0.45;
+        chestGroup.position.y = Math.sin(t * 1.8) * 0.18;
+        if (sparklesGroup) {
+          sparklesGroup.rotation.y = t * 0.9;
+        }
+      }
+
+      if (renderer && scene && camera) {
+        renderer.render(scene, camera);
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. PREVIEW SIMULATION CONTROLS & HAVERSINE MATH
+    // -----------------------------------------------------------------------
+    function simulateStep(deltaMeters) {
+      isSimulatedDistance = true;
+      currentDistance = Math.max(1, currentDistance + deltaMeters);
+      if (currentDistance > 5) {
+        hasCelebrated = false;
+      }
+      updateARHud();
+    }
+
+    function simulateRotate() {
+      targetBearing = (targetBearing + 45) % 360;
+      updateARHud();
+    }
+
+    function simulateInstantFind() {
+      isSimulatedDistance = true;
+      currentDistance = 2;
+      targetBearing = deviceHeading;
+      hasCelebrated = false;
+      updateARHud();
+    }
+
+    function calcDistanceMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371e3;
+      const phi1 = (lat1 * Math.PI) / 180;
+      const phi2 = (lat2 * Math.PI) / 180;
+      const dPhi = ((lat2 - lat1) * Math.PI) / 180;
+      const dLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+      const a =
+        Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+        Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return R * c;
+    }
+
+    function calcBearingDegrees(lat1, lon1, lat2, lon2) {
+      const phi1 = (lat1 * Math.PI) / 180;
+      const phi2 = (lat2 * Math.PI) / 180;
+      const dLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+      const y = Math.sin(dLambda) * Math.cos(phi2);
+      const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+      const theta = Math.atan2(y, x);
+      return ((theta * 180) / Math.PI + 360) % 360;
+    }
+  </script>
+</body>
+</html>
